@@ -1,0 +1,137 @@
+export interface AddOn {
+  id: string;
+  name: string;
+  price: number;
+}
+
+export interface Category {
+  id: string;
+  name: string;
+  icon: string;
+  color: string;
+  imageUrl?: string;
+}
+
+export interface MenuItem {
+  id: string;
+  name: string;
+  price: number;
+  categoryId: string;
+  description?: string;
+  imageUrl?: string;
+  addOns?: AddOn[];
+}
+
+export interface SelectedAddOn {
+  addOn: AddOn;
+  quantity: number;
+}
+
+export interface OrderItem {
+  menuItem: MenuItem;
+  quantity: number;
+  selectedAddOns?: SelectedAddOn[];
+  addOnsTotal?: number;
+}
+
+export interface Order {
+  id: string;
+  items: OrderItem[];
+  total: number;
+  date: string;
+  paymentMethod: string;
+  invoiceNumber: string;
+  status: 'completed' | 'voided' | 'corrected';
+  correctedFrom?: string;
+  correctionNote?: string;
+  userEmail?: string;
+}
+
+export interface BusinessInfo {
+  name: string;
+  tin: string;
+  address: string;
+  phone: string;
+  invoicePrefix: string;
+  invoiceRangeStart: number;
+  invoiceRangeEnd: number;
+  currentInvoice: number;
+  logoUri: string | null;
+  email: string;
+}
+
+export interface PendingSyncRecord {
+  id: string;
+  record: SalesSyncRecord;
+  createdAt: string;
+}
+
+export interface DailySales {
+  date: string;
+  orders: Order[];
+  total: number;
+  itemCount: number;
+}
+
+export type PrinterConnectionType = 'bluetooth' | 'usb' | 'wifi' | 'airprint' | 'none';
+
+export type PrinterPaperWidth = '58mm' | '80mm';
+
+export interface PrinterInfo {
+  id: string;
+  name: string;
+  connectionType: PrinterConnectionType;
+  isConnected: boolean;
+  lastSeen?: string;
+  address?: string;
+  macAddress?: string;
+  port?: number;
+  paperWidth: PrinterPaperWidth;
+  isManual: boolean;
+  isDefault: boolean;
+}
+
+export interface PrinterConfig {
+  savedPrinters: PrinterInfo[];
+  defaultPrinterId: string | null;
+  autoPrint: boolean;
+  paperWidth: PrinterPaperWidth;
+}
+
+export interface SalesSyncRecord {
+  id: string;
+  date: string;
+  orders: Order[];
+  totalSales: number;
+  totalOrders: number;
+  totalItems: number;
+  syncedAt: string;
+  userEmail: string;
+}
+
+export type SalesPeriod = 'daily' | 'weekly' | 'monthly';
+
+export interface SalesSummary {
+  period: SalesPeriod;
+  startDate: string;
+  endDate: string;
+  totalSales: number;
+  totalOrders: number;
+  totalItems: number;
+  averageOrderValue: number;
+}
+
+export interface UserAccount {
+  email: string;
+  isSubscribed: boolean;
+  isEmailVerified: boolean;
+  subscribedAt?: string;
+  createdAt: string;
+  lastLogin: string;
+}
+
+export interface AuthState {
+  user: UserAccount | null;
+  isAuthenticated: boolean;
+  isLoading: boolean;
+}

@@ -106,9 +106,9 @@ export default function SalesScreen() {
       return;
     }
 
-    const todayOrders = orders.filter(o => o.date.split('T')[0] === getTodayKey());
+    const todayOrders = orders.filter(o => o.date.split('T')[0] === getTodayKey() && !o.isSynced);
     if (todayOrders.length === 0) {
-      Alert.alert('No Sales', 'No sales data for today to upload.');
+      Alert.alert('Up to Date', 'All sales data for today is already uploaded.');
       return;
     }
 
@@ -125,22 +125,33 @@ export default function SalesScreen() {
         setSyncStatus('idle');
         Alert.alert('Queued', 'Sales data has been queued and will upload when internet is available.');
       } else {
-        const record = buildSyncRecord(getTodayKey(), todayOrders, user.email, adminActions);
-        console.log('[Sales] Uploading sales record:', record.id, 'with', todayOrders.length, 'orders');
-        const result = await uploadSalesToAws(record);
+        let successCount = 0;
+        let failCount = 0;
+        let lastErrorMsg = '';
 
-        if (result.success) {
+        for (const o of todayOrders) {
+          const actionsForOrder = adminActions?.filter(a => a.orderId === o.id);
+          const record = buildSyncRecord(o, user.email, actionsForOrder && actionsForOrder.length > 0 ? actionsForOrder : undefined);
+          const result = await uploadSalesToAws(record);
+          if (result.success) successCount++;
+          else {
+            failCount++;
+            lastErrorMsg = result.message;
+            await queueSalesForSync([o], user.email, adminActions);
+          }
+        }
+
+        if (failCount === 0) {
           const now = new Date().toISOString();
           setLastSyncTime(now);
           setSyncStatus('success');
+          setPendingSyncCount(await getPendingCount());
           Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-          Alert.alert('Upload Complete', `${todayOrders.length} order(s) uploaded successfully.`);
+          Alert.alert('Upload Complete', `${successCount} order(s) uploaded successfully.`);
         } else {
-          await queueSalesForSync(todayOrders, user.email, adminActions);
-          const count = await getPendingCount();
-          setPendingSyncCount(count);
+          setPendingSyncCount(await getPendingCount());
           setSyncStatus('error');
-          Alert.alert('Queued', `Upload failed: ${result.message}\n\nData has been queued for automatic retry.`);
+          Alert.alert('Queued', `Upload failed for ${failCount} orders: ${lastErrorMsg}\n\nData has been queued for automatic retry.`);
         }
       }
     } catch (e) {
@@ -157,14 +168,16 @@ export default function SalesScreen() {
       Alert.alert('Error', 'You must be logged in to upload sales');
       return;
     }
-    if (orders.length === 0) {
-      Alert.alert('No Sales', 'No sales data to upload.');
+    const unsyncedOrders = orders.filter(o => !o.isSynced);
+
+    if (unsyncedOrders.length === 0) {
+      Alert.alert('Up to Date', 'All sales data is already uploaded.');
       return;
     }
 
     Alert.alert(
       'Upload All Sales',
-      `Upload ${orders.length} order(s)?`,
+      `Upload ${unsyncedOrders.length} order(s)?`,
       [
         { text: 'Cancel', style: 'cancel' },
         {
@@ -177,31 +190,26 @@ export default function SalesScreen() {
               setIsOffline(!online);
 
               if (!online) {
-                await queueSalesForSync(orders, user.email, adminActions);
+                await queueSalesForSync(unsyncedOrders, user.email, adminActions);
                 const count = await getPendingCount();
                 setPendingSyncCount(count);
                 setSyncStatus('idle');
                 Alert.alert('Queued', 'All sales data has been queued and will upload when internet is available.');
               } else {
-                const dateMap = new Map<string, Order[]>();
-                orders.forEach(o => {
-                  const dk = o.date.split('T')[0];
-                  dateMap.set(dk, [...(dateMap.get(dk) ?? []), o]);
-                });
-
                 let successCount = 0;
                 let failCount = 0;
 
-                for (const [date, dayOrders] of dateMap.entries()) {
-                  const record = buildSyncRecord(date, dayOrders, user.email, adminActions);
-                  console.log('[Sales] Uploading date:', date, 'orders:', dayOrders.length);
+                for (const o of unsyncedOrders) {
+                  const actionsForOrder = adminActions?.filter(a => a.orderId === o.id);
+                  const record = buildSyncRecord(o, user.email, actionsForOrder && actionsForOrder.length > 0 ? actionsForOrder : undefined);
+                  console.log('[Sales] Uploading order:', o.id);
                   const result = await uploadSalesToAws(record);
                   if (result.success) {
                     successCount++;
                   } else {
                     failCount++;
-                    await queueSalesForSync(dayOrders, user.email, adminActions);
-                    console.log('[Sales] Upload failed for date:', date, result.message);
+                    await queueSalesForSync([o], user.email, adminActions);
+                    console.log('[Sales] Upload failed for order:', o.id, result.message);
                   }
                 }
 
@@ -213,7 +221,7 @@ export default function SalesScreen() {
                 Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
                 Alert.alert(
                   'Upload Complete',
-                  `${successCount} day(s) uploaded successfully${failCount > 0 ? `, ${failCount} queued for retry` : ''}`
+                  `${successCount} order(s) uploaded successfully${failCount > 0 ? `, ${failCount} queued for retry` : ''}`
                 );
               }
             } catch (e) {

@@ -46,6 +46,7 @@ export interface Order {
   correctedFrom?: string;
   correctionNote?: string;
   userEmail?: string;
+  isSynced?: boolean;
 }
 
 export interface BusinessInfo {
@@ -111,15 +112,16 @@ export interface PrinterConfig {
 }
 
 export interface SalesSyncRecord {
-  id: string;
+  transaction_id: string; // DynamoDB Sort Key (Invoice Number + ID hash)
+  store_id: string;      // DynamoDB Partition Key (User Email)
+  product: string;
+  price: number;
   date: string;
-  orders: Order[];
-  totalSales: number;
-  totalOrders: number;
-  totalItems: number;
+  time: string;
+  admin_input: string;
   syncedAt: string;
-  userEmail: string;
-  adminActions?: AdminActionLog[];
+  status: string;
+  paymentMethod: string;
 }
 
 export type SalesPeriod = 'daily' | 'weekly' | 'monthly';

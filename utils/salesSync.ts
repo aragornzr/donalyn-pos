@@ -3,22 +3,29 @@ import { generateId, getTodayKey } from '@/utils/helpers';
 import { loadSession } from '@/config/cognito';
 
 export function buildSyncRecord(
-  date: string,
-  orders: Order[],
+  order: Order,
   userEmail: string,
   adminActions?: AdminActionLog[]
 ): SalesSyncRecord {
-  const activeOrders = orders.filter(o => o.status !== 'voided' && o.status !== 'deleted');
+  const productString = order.items
+    .map(i => `${i.quantity}x ${i.menuItem.name}`)
+    .join(', ');
+
+  const adminInputString = adminActions && adminActions.length > 0
+    ? adminActions.map(a => `[${a.action.toUpperCase()} by ${a.adminUsername}]`).join('; ')
+    : '';
+
   return {
-    id: generateId(),
-    date,
-    orders,
-    totalSales: activeOrders.reduce((s, o) => s + o.total, 0),
-    totalOrders: activeOrders.length,
-    totalItems: activeOrders.reduce((s, o) => s + o.items.reduce((si, i) => si + i.quantity, 0), 0),
+    transaction_id: order.id,
+    store_id: userEmail,
+    product: productString,
+    price: order.total,
+    date: order.date,
+    time: order.time ?? '',
+    admin_input: adminInputString,
     syncedAt: new Date().toISOString(),
-    userEmail,
-    adminActions,
+    status: order.status,
+    paymentMethod: order.paymentMethod,
   };
 }
 
@@ -32,7 +39,7 @@ export async function uploadSalesToAws(
     return { success: false, message: 'No API URL configured. Please set EXPO_PUBLIC_AWS_API_URL in your .env file.' };
   }
 
-  console.log('[SalesSync] Uploading to AWS API:', record.id, 'date:', record.date);
+  console.log('[SalesSync] Uploading to AWS API:', record.transaction_id, 'date:', record.date);
 
   try {
     // Get the Cognito ID token for authentication

@@ -155,6 +155,25 @@ export const [AppProvider, useApp] = createContextHook(() => {
       }
     );
 
+    import('@/utils/autoSync').then(({ setOnOrdersSyncedCallback }) => {
+      setOnOrdersSyncedCallback((syncedIds) => {
+        setOrders(prev => {
+          let mutated = false;
+          const next = prev.map(o => {
+            if (syncedIds.includes(o.id) && !o.isSynced) {
+              mutated = true;
+              return { ...o, isSynced: true };
+            }
+            return o;
+          });
+          if (mutated) {
+            saveToStorage(STORAGE_KEYS.ORDERS, next);
+          }
+          return next;
+        });
+      });
+    });
+
     getPendingCount().then(setPendingSyncCount);
     getLastSyncTime().then(setLastSyncTime);
 
@@ -243,6 +262,7 @@ export const [AppProvider, useApp] = createContextHook(() => {
       invoiceNumber: invoiceNum,
       status: 'completed',
       userEmail: user?.email,
+      isSynced: false,
     };
 
     const updatedOrders = [...orders, order];
@@ -262,7 +282,7 @@ export const [AppProvider, useApp] = createContextHook(() => {
 
   const voidOrder = useCallback((orderId: string, reason: string) => {
     const updated = orders.map(o =>
-      o.id === orderId ? { ...o, status: 'voided' as const, correctionNote: reason } : o
+      o.id === orderId ? { ...o, status: 'voided' as const, correctionNote: reason, isSynced: false } : o
     );
     setOrders(updated);
     saveOrders(updated);
@@ -273,7 +293,7 @@ export const [AppProvider, useApp] = createContextHook(() => {
     if (!original) return null;
 
     const voidedOrders = orders.map(o =>
-      o.id === orderId ? { ...o, status: 'voided' as const, correctionNote: `Corrected: ${note}` } : o
+      o.id === orderId ? { ...o, status: 'voided' as const, correctionNote: `Corrected: ${note}`, isSynced: false } : o
     );
 
     const invoiceNum = padInvoice(businessInfo.currentInvoice, businessInfo.invoicePrefix);
@@ -289,6 +309,7 @@ export const [AppProvider, useApp] = createContextHook(() => {
       status: 'corrected',
       correctedFrom: original.invoiceNumber,
       correctionNote: note,
+      isSynced: false,
     };
 
     const updatedOrders = [...voidedOrders, correctedOrder];
@@ -399,7 +420,7 @@ export const [AppProvider, useApp] = createContextHook(() => {
 
   const deleteOrder = useCallback((id: string) => {
     const updated = orders.map(o =>
-      o.id === id ? { ...o, status: 'deleted' as const } : o
+      o.id === id ? { ...o, status: 'deleted' as const, isSynced: false } : o
     );
     setOrders(updated);
     saveOrders(updated);

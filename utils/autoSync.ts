@@ -34,19 +34,15 @@ async function savePendingRecords(records: PendingSyncRecord[]): Promise<void> {
 export async function queueSalesForSync(orders: Order[], userEmail: string, adminActions?: import('@/types').AdminActionLog[]): Promise<void> {
   if (orders.length === 0) return;
 
-  const dateMap = new Map<string, Order[]>();
-  orders.forEach(o => {
-    const dk = o.date.split('T')[0];
-    dateMap.set(dk, [...(dateMap.get(dk) ?? []), o]);
-  });
-
   const pending = await loadPendingRecords();
 
-  for (const [date, dayOrders] of dateMap.entries()) {
-    const record = buildSyncRecord(date, dayOrders, userEmail, adminActions);
-    const existingIdx = pending.findIndex(p => p.record.date === date && p.record.userEmail === userEmail);
+  for (const o of orders) {
+    const actionsForOrder = adminActions?.filter(a => a.orderId === o.id);
+    const record = buildSyncRecord(o, userEmail, actionsForOrder && actionsForOrder.length > 0 ? actionsForOrder : undefined);
+
+    const existingIdx = pending.findIndex(p => p.record.transaction_id === o.id);
     const entry: PendingSyncRecord = {
-      id: record.id,
+      id: record.transaction_id,
       record,
       createdAt: new Date().toISOString(),
     };
@@ -59,10 +55,10 @@ export async function queueSalesForSync(orders: Order[], userEmail: string, admi
   }
 
   await savePendingRecords(pending);
-  console.log('[AutoSync] Queued', dateMap.size, 'day(s) for sync. Total pending:', pending.length);
+  console.log('[AutoSync] Queued', orders.length, 'receipt(s) for sync. Total pending:', pending.length);
 }
 
-export async function processPendingSync(): Promise<{ synced: number; failed: number; pending: number; lastSyncTime: string | null }> {
+export async function processPendingSync(onSynced?: (ids: string[]) => void): Promise<{ synced: number; failed: number; pending: number; lastSyncTime: string | null }> {
   if (isSyncing) {
     console.log('[AutoSync] Already syncing, skipping');
     const count = await getPendingCount();
@@ -90,14 +86,16 @@ export async function processPendingSync(): Promise<{ synced: number; failed: nu
     let synced = 0;
     let failed = 0;
     const remaining: PendingSyncRecord[] = [];
+    const freshlySyncedIds: string[] = [];
 
     for (const entry of pending) {
       try {
-        console.log('[AutoSync] Uploading record for date:', entry.record.date, 'with', entry.record.orders.length, 'orders');
+        console.log('[AutoSync] Uploading record for receipt:', entry.record.transaction_id, 'with product string:', entry.record.product);
         const result = await uploadSalesToAws(entry.record);
         if (result.success) {
           synced++;
-          console.log('[AutoSync] Synced record for date:', entry.record.date);
+          freshlySyncedIds.push(entry.record.transaction_id);
+          console.log('[AutoSync] Synced record for order:', entry.record.transaction_id);
         } else {
           failed++;
           remaining.push(entry);
@@ -117,6 +115,10 @@ export async function processPendingSync(): Promise<{ synced: number; failed: nu
       await AsyncStorage.setItem(LAST_SYNC_KEY, lastSyncTime);
     }
 
+    if (freshlySyncedIds.length > 0 && onSynced) {
+      onSynced(freshlySyncedIds);
+    }
+
     console.log('[AutoSync] Sync complete - synced:', synced, 'failed:', failed, 'remaining:', remaining.length);
 
     if (remaining.length > 0) {
@@ -133,12 +135,17 @@ export async function processPendingSync(): Promise<{ synced: number; failed: nu
 }
 
 let currentOnSyncComplete: ((result: { synced: number; failed: number; pending: number; lastSyncTime: string | null }) => void) | null = null;
+let currentOnOrdersSynced: ((syncedIds: string[]) => void) | null = null;
+
+export function setOnOrdersSyncedCallback(callback: (syncedIds: string[]) => void) {
+  currentOnOrdersSynced = callback;
+}
 
 async function processPendingSyncWithCallback(
   onComplete: ((result: { synced: number; failed: number; pending: number; lastSyncTime: string | null }) => void) | null
 ): Promise<void> {
   const callback = onComplete ?? currentOnSyncComplete;
-  const result = await processPendingSync();
+  const result = await processPendingSync(currentOnOrdersSynced ?? undefined);
   if (callback) {
     callback(result);
   }

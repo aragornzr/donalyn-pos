@@ -32,11 +32,11 @@ exports.handler = async (event) => {
     try {
         const body = typeof event.body === 'string' ? JSON.parse(event.body) : event.body;
 
-        if (!body || !body.id || !body.userEmail || !body.date) {
+        if (!body || !body.transaction_id || !body.store_id || !body.date) {
             return {
                 statusCode: 400,
                 headers,
-                body: JSON.stringify({ error: 'Missing required fields: id, userEmail, date' }),
+                body: JSON.stringify({ error: 'Missing required fields: transaction_id, store_id, date' }),
             };
         }
 
@@ -54,12 +54,12 @@ exports.handler = async (event) => {
             Item: body,
         }));
 
-        console.log('Sales record uploaded to DynamoDB:', body.id);
+        console.log('Sales record uploaded to DynamoDB:', body.transaction_id);
 
         return {
             statusCode: 200,
             headers,
-            body: JSON.stringify({ success: true, message: 'Sales data uploaded successfully', id: body.id }),
+            body: JSON.stringify({ success: true, message: 'Sales data uploaded successfully', id: body.transaction_id }),
         };
     } catch (error) {
         console.error('Upload error:', error);

@@ -2,10 +2,10 @@ import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useQuery, useMutation } from '@tanstack/react-query';
 import createContextHook from '@nkzw/create-context-hook';
-import { Category, MenuItem, Order, OrderItem, BusinessInfo, SelectedAddOn, PrinterConfig, PrinterInfo } from '@/types';
+import { Category, MenuItem, Order, OrderItem, BusinessInfo, SelectedAddOn, PrinterConfig, PrinterInfo, AdminActionLog } from '@/types';
 import { useAuth } from '@/contexts/AuthContext';
 import { defaultCategories, defaultMenuItems } from '@/mocks/menu';
-import { generateId, padInvoice } from '@/utils/helpers';
+import { generateId, padInvoice, formatTime } from '@/utils/helpers';
 import { startAutoSync, stopAutoSync, getLastSyncTime, getPendingCount } from '@/utils/autoSync';
 import { startConnectivityMonitor, stopConnectivityMonitor } from '@/utils/connectivityCheck';
 
@@ -35,6 +35,7 @@ const defaultBusinessInfo: BusinessInfo = {
   currentInvoice: 1,
   logoUri: null,
   email: '',
+  adminActionPasswords: [],
 };
 
 async function loadFromStorage<T>(key: string, fallback: T): Promise<T> {
@@ -124,6 +125,7 @@ export const [AppProvider, useApp] = createContextHook(() => {
   const [lastSyncTime, setLastSyncTime] = useState<string | null>(null);
   const [syncStatus, setSyncStatus] = useState<'idle' | 'syncing' | 'success' | 'error'>('idle');
   const [pendingSyncCount, setPendingSyncCount] = useState<number>(0);
+  const [adminActions, setAdminActions] = useState<AdminActionLog[]>([]);
 
   useEffect(() => {
     ordersRef.current = orders;
@@ -230,11 +232,13 @@ export const [AppProvider, useApp] = createContextHook(() => {
     if (cart.length === 0) return null;
 
     const invoiceNum = padInvoice(businessInfo.currentInvoice, businessInfo.invoicePrefix);
+    const nowISO = new Date().toISOString();
     const order: Order = {
       id: generateId(),
       items: [...cart],
       total: cartTotal,
-      date: new Date().toISOString(),
+      date: nowISO,
+      time: formatTime(nowISO),
       paymentMethod,
       invoiceNumber: invoiceNum,
       status: 'completed',
@@ -306,6 +310,16 @@ export const [AppProvider, useApp] = createContextHook(() => {
     setCategories(updated);
     saveCategories(updated);
   }, [categories, saveCategories]);
+
+  const reorderCategories = useCallback((fromIndex: number, toIndex: number) => {
+    setCategories(prev => {
+      const updated = [...prev];
+      const [moved] = updated.splice(fromIndex, 1);
+      updated.splice(toIndex, 0, moved);
+      saveCategories(updated);
+      return updated;
+    });
+  }, [saveCategories]);
 
   const updateCategory = useCallback((category: Category) => {
     const updated = categories.map(c => c.id === category.id ? category : c);
@@ -384,10 +398,28 @@ export const [AppProvider, useApp] = createContextHook(() => {
   }, [printerConfig, savePrinterConfig]);
 
   const deleteOrder = useCallback((id: string) => {
-    const updated = orders.filter(o => o.id !== id);
+    const updated = orders.map(o =>
+      o.id === id ? { ...o, status: 'deleted' as const } : o
+    );
     setOrders(updated);
     saveOrders(updated);
   }, [orders, saveOrders]);
+
+  const logAdminAction = useCallback((order: Order, action: 'void' | 'delete' | 'correction', adminUsername: string, reason?: string) => {
+    const newAction: AdminActionLog = {
+      id: generateId(),
+      orderId: order.id,
+      invoiceNumber: order.invoiceNumber,
+      action,
+      adminUsername,
+      reason,
+      timestamp: new Date().toISOString(),
+    };
+    const updated = [...adminActions, newAction];
+    setAdminActions(updated);
+    // Ideally we persist this array through AsyncStorage or AWS directly.
+    // For this implementation, we will push it when sales sync.
+  }, [adminActions]);
 
   return {
     categories,
@@ -408,6 +440,7 @@ export const [AppProvider, useApp] = createContextHook(() => {
     voidOrder,
     correctOrder,
     addCategory,
+    reorderCategories,
     updateCategory,
     deleteCategory,
     addMenuItem,
@@ -426,5 +459,7 @@ export const [AppProvider, useApp] = createContextHook(() => {
     updateSavedPrinter,
     setDefaultPrinter,
     updatePrinterConfig,
+    adminActions,
+    logAdminAction,
   };
 });

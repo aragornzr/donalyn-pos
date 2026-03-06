@@ -329,6 +329,109 @@ function DraggableCartItem({
   );
 }
 
+function DraggableCategory({
+  cat,
+  index,
+  totalItems,
+  isActive,
+  count,
+  onPress,
+  onDragStart,
+  onDragEnd,
+  isDragging,
+}: {
+  cat: Category;
+  index: number;
+  totalItems: number;
+  isActive: boolean;
+  count: number;
+  onPress: () => void;
+  onDragStart: (index: number) => void;
+  onDragEnd: (fromIndex: number, toIndex: number) => void;
+  isDragging: boolean;
+}) {
+  const pan = useRef(new Animated.ValueXY()).current;
+  const itemWidth = 112; // 100 width + 12 gap
+
+  const panResponder = useRef(
+    PanResponder.create({
+      onStartShouldSetPanResponder: () => true,
+      onMoveShouldSetPanResponder: (_, gestureState) => {
+        return Math.abs(gestureState.dx) > 10 || Math.abs(gestureState.dy) > 10;
+      },
+      onPanResponderGrant: () => {
+        onDragStart(index);
+        if (Platform.OS !== 'web') {
+          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+        }
+      },
+      onPanResponderMove: (_, gestureState) => {
+        const maxLeft = -index * itemWidth;
+        const maxRight = (totalItems - 1 - index) * itemWidth;
+        const clampedDx = Math.min(maxRight, Math.max(maxLeft, gestureState.dx));
+        pan.x.setValue(clampedDx);
+      },
+      onPanResponderRelease: (_, gestureState) => {
+        if (Math.abs(gestureState.dx) < 10 && Math.abs(gestureState.dy) < 10) {
+          onDragEnd(index, index);
+          onPress();
+          return;
+        }
+
+        const movedSlots = Math.round(gestureState.dx / itemWidth);
+        const clampedSlots = Math.min(totalItems - 1 - index, Math.max(-index, movedSlots));
+        Animated.spring(pan.x, {
+          toValue: 0,
+          useNativeDriver: true,
+          speed: 50,
+        }).start(() => {
+          if (clampedSlots !== 0) {
+            onDragEnd(index, index + clampedSlots);
+          } else {
+            onDragEnd(index, index);
+          }
+        });
+      },
+    })
+  ).current;
+
+  const IconComponent = iconMap[cat.icon];
+
+  return (
+    <Animated.View
+      style={[
+        { width: 100 },
+        isDragging && { zIndex: 999, elevation: 9, opacity: 0.9, shadowColor: Colors.black, shadowOffset: { height: 4, width: 0 }, shadowOpacity: 0.2, shadowRadius: 8 },
+        { transform: [{ translateX: pan.x }] },
+      ]}
+      {...panResponder.panHandlers}
+    >
+      <TouchableOpacity
+        style={[styles.categoryCard, isActive && styles.categoryCardActive, { width: '100%' }]}
+        onPress={onPress}
+        activeOpacity={0.7}
+        testID={`category-${cat.id}`}
+        disabled={true}
+      >
+        {cat.imageUrl ? (
+          <Image source={{ uri: cat.imageUrl }} style={styles.categoryImage} contentFit="cover" />
+        ) : IconComponent ? (
+          <View style={[styles.categoryIconWrap, { backgroundColor: cat.color + '18' }]}>
+            <IconComponent size={28} color={cat.color} />
+          </View>
+        ) : null}
+        <Text style={[styles.categoryName, isActive && styles.categoryNameActive]} numberOfLines={1}>
+          {cat.name}
+        </Text>
+        <Text style={[styles.categoryCount, isActive && styles.categoryCountActive]}>
+          {count} items
+        </Text>
+        {isActive && <View style={styles.categoryActiveDot} />}
+      </TouchableOpacity>
+    </Animated.View>
+  );
+}
+
 export default function POSScreen() {
   const insets = useSafeAreaInsets();
   const {
@@ -341,6 +444,7 @@ export default function POSScreen() {
     removeFromCart,
     updateCartQuantity,
     reorderCart,
+    reorderCategories,
     clearCart,
     checkout,
   } = useApp();
@@ -353,6 +457,7 @@ export default function POSScreen() {
   const [addOnItem, setAddOnItem] = useState<MenuItem | null>(null);
   const [showAddOns, setShowAddOns] = useState<boolean>(false);
   const [draggingIndex, setDraggingIndex] = useState<number>(-1);
+  const [draggingCategoryIndex, setDraggingCategoryIndex] = useState<number>(-1);
   const cartBounce = useRef(new Animated.Value(1)).current;
   const dragOffset = useRef(new Animated.Value(0)).current;
 
@@ -434,43 +539,39 @@ export default function POSScreen() {
     }
   }, [reorderCart]);
 
-  const renderCategoryCard = useCallback((cat: Category) => {
+  const handleCategoryDragStart = useCallback((index: number) => {
+    setDraggingCategoryIndex(index);
+  }, []);
+
+  const handleCategoryDragEnd = useCallback((fromIndex: number, toIndex: number) => {
+    setDraggingCategoryIndex(-1);
+    if (fromIndex !== toIndex) {
+      reorderCategories(fromIndex, toIndex);
+    }
+  }, [reorderCategories]);
+
+  const renderCategoryCard = useCallback((cat: Category, index: number) => {
     const isActive = cat.id === selectedCategory && !searchQuery.trim();
-    const IconComponent = iconMap[cat.icon];
     const count = categoryItemCounts[cat.id] ?? 0;
 
     return (
-      <TouchableOpacity
+      <DraggableCategory
         key={cat.id}
-        style={[styles.categoryCard, isActive && styles.categoryCardActive]}
+        cat={cat}
+        index={index}
+        totalItems={categories.length}
+        isActive={isActive}
+        count={count}
         onPress={() => {
           setSelectedCategory(cat.id);
           setSearchQuery('');
         }}
-        activeOpacity={0.7}
-        testID={`category-${cat.id}`}
-      >
-        {cat.imageUrl ? (
-          <Image
-            source={{ uri: cat.imageUrl }}
-            style={styles.categoryImage}
-            contentFit="cover"
-          />
-        ) : IconComponent ? (
-          <View style={[styles.categoryIconWrap, { backgroundColor: cat.color + '18' }]}>
-            <IconComponent size={28} color={cat.color} />
-          </View>
-        ) : null}
-        <Text style={[styles.categoryName, isActive && styles.categoryNameActive]} numberOfLines={1}>
-          {cat.name}
-        </Text>
-        <Text style={[styles.categoryCount, isActive && styles.categoryCountActive]}>
-          {count} items
-        </Text>
-        {isActive && <View style={styles.categoryActiveDot} />}
-      </TouchableOpacity>
+        onDragStart={handleCategoryDragStart}
+        onDragEnd={handleCategoryDragEnd}
+        isDragging={draggingCategoryIndex === index}
+      />
     );
-  }, [selectedCategory, searchQuery, categoryItemCounts]);
+  }, [selectedCategory, searchQuery, categoryItemCounts, categories.length, draggingCategoryIndex, handleCategoryDragStart, handleCategoryDragEnd]);
 
   const renderMenuItem = useCallback(({ item }: { item: MenuItem }) => {
     const qty = getCartItemQty(item.id);
@@ -560,10 +661,11 @@ export default function POSScreen() {
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
+          scrollEnabled={draggingCategoryIndex === -1}
           style={styles.categoryScroll}
           contentContainerStyle={styles.categoryContent}
         >
-          {categories.map(renderCategoryCard)}
+          {categories.map((cat, idx) => renderCategoryCard(cat, idx))}
         </ScrollView>
       )}
 
@@ -667,14 +769,6 @@ export default function POSScreen() {
                     >
                       <Banknote size={20} color={Colors.white} />
                       <Text style={styles.payBtnText}>Cash</Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      style={[styles.payBtn, styles.payBtnCard]}
-                      onPress={() => handleCheckout('Card')}
-                      testID="pay-card"
-                    >
-                      <CreditCard size={20} color={Colors.white} />
-                      <Text style={styles.payBtnText}>Card</Text>
                     </TouchableOpacity>
                   </View>
 

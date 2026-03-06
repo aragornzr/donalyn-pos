@@ -34,6 +34,7 @@ export default function SalesScreen() {
     orders, deleteOrder, voidOrder, correctOrder,
     lastSyncTime, syncStatus, pendingSyncCount,
     setSyncStatus, setLastSyncTime, setPendingSyncCount,
+    businessInfo, logAdminAction, adminActions
   } = useApp();
   const { user } = useAuth();
   const [expandedDate, setExpandedDate] = useState<string | null>(getTodayKey());
@@ -44,6 +45,9 @@ export default function SalesScreen() {
   const [selectedPeriod, setSelectedPeriod] = useState<SalesPeriod>('daily');
   const [isUploading, setIsUploading] = useState<boolean>(false);
   const [isOffline, setIsOffline] = useState<boolean>(false);
+  const [adminPromptVisible, setAdminPromptVisible] = useState<boolean>(false);
+  const [adminPassword, setAdminPassword] = useState<string>('');
+  const [pendingAdminAction, setPendingAdminAction] = useState<{ type: 'void' | 'delete' | 'correction', order: Order } | null>(null);
 
   useEffect(() => {
     checkConnectivity().then(online => setIsOffline(!online));
@@ -59,7 +63,7 @@ export default function SalesScreen() {
   }, [lastSyncTime]);
 
   const activeOrders = useMemo(() => {
-    return orders.filter(o => o.status !== 'voided');
+    return orders.filter(o => o.status !== 'voided' && o.status !== 'deleted');
   }, [orders]);
 
   const dailySales = useMemo(() => {
@@ -72,7 +76,7 @@ export default function SalesScreen() {
 
     const result: DailySales[] = [];
     map.forEach((dayOrders, date) => {
-      const activeDay = dayOrders.filter(o => o.status !== 'voided');
+      const activeDay = dayOrders.filter(o => o.status !== 'voided' && o.status !== 'deleted');
       result.push({
         date,
         orders: dayOrders.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()),
@@ -115,13 +119,13 @@ export default function SalesScreen() {
       setIsOffline(!online);
 
       if (!online) {
-        await queueSalesForSync(todayOrders, user.email);
+        await queueSalesForSync(todayOrders, user.email, adminActions);
         const count = await getPendingCount();
         setPendingSyncCount(count);
         setSyncStatus('idle');
         Alert.alert('Queued', 'Sales data has been queued and will upload when internet is available.');
       } else {
-        const record = buildSyncRecord(getTodayKey(), todayOrders, user.email);
+        const record = buildSyncRecord(getTodayKey(), todayOrders, user.email, adminActions);
         console.log('[Sales] Uploading sales record:', record.id, 'with', todayOrders.length, 'orders');
         const result = await uploadSalesToAws(record);
 
@@ -132,7 +136,7 @@ export default function SalesScreen() {
           Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
           Alert.alert('Upload Complete', `${todayOrders.length} order(s) uploaded successfully.`);
         } else {
-          await queueSalesForSync(todayOrders, user.email);
+          await queueSalesForSync(todayOrders, user.email, adminActions);
           const count = await getPendingCount();
           setPendingSyncCount(count);
           setSyncStatus('error');
@@ -173,7 +177,7 @@ export default function SalesScreen() {
               setIsOffline(!online);
 
               if (!online) {
-                await queueSalesForSync(orders, user.email);
+                await queueSalesForSync(orders, user.email, adminActions);
                 const count = await getPendingCount();
                 setPendingSyncCount(count);
                 setSyncStatus('idle');
@@ -189,14 +193,14 @@ export default function SalesScreen() {
                 let failCount = 0;
 
                 for (const [date, dayOrders] of dateMap.entries()) {
-                  const record = buildSyncRecord(date, dayOrders, user.email);
+                  const record = buildSyncRecord(date, dayOrders, user.email, adminActions);
                   console.log('[Sales] Uploading date:', date, 'orders:', dayOrders.length);
                   const result = await uploadSalesToAws(record);
                   if (result.success) {
                     successCount++;
                   } else {
                     failCount++;
-                    await queueSalesForSync(dayOrders, user.email);
+                    await queueSalesForSync(dayOrders, user.email, adminActions);
                     console.log('[Sales] Upload failed for date:', date, result.message);
                   }
                 }
@@ -322,12 +326,51 @@ export default function SalesScreen() {
     );
   }, [voidOrder]);
 
+  const requestAdminAction = useCallback((type: 'void' | 'delete' | 'correction', order: Order) => {
+    setPendingAdminAction({ type, order });
+    setAdminPassword('');
+    setAdminPromptVisible(true);
+  }, []);
+
   const openCorrection = useCallback((order: Order) => {
     setCorrectionOrder(order);
     setCorrectionItems(order.items.map(i => ({ ...i })));
     setCorrectionNote('');
     setShowCorrection(true);
   }, []);
+
+  const verifyAdminPassword = useCallback(() => {
+    const validPasswords = businessInfo.adminActionPasswords || [];
+    const isValid = validPasswords.includes(adminPassword) || (validPasswords.length === 0 && adminPassword === 'admin123');
+
+    if (isValid) {
+      setAdminPromptVisible(false);
+      setAdminPassword('');
+      if (pendingAdminAction) {
+        let reasonStr;
+        switch (pendingAdminAction.type) {
+          case 'delete':
+            handleDeleteOrder(pendingAdminAction.order.id);
+            reasonStr = 'Deleted by Admin';
+            break;
+          case 'void':
+            handleVoidOrder(pendingAdminAction.order);
+            reasonStr = 'Voided by Admin';
+            break;
+          case 'correction':
+            openCorrection(pendingAdminAction.order);
+            reasonStr = 'Corrected by Admin';
+            break;
+        }
+
+        const effectiveName = user?.email || 'Admin Delegate';
+        logAdminAction(pendingAdminAction.order, pendingAdminAction.type, effectiveName, reasonStr);
+      }
+      setPendingAdminAction(null);
+    } else {
+      Alert.alert('Unauthorized', 'Incorrect admin password.');
+    }
+  }, [adminPassword, businessInfo.adminActionPasswords, pendingAdminAction, handleDeleteOrder, handleVoidOrder, openCorrection, logAdminAction, user?.email]);
 
   const updateCorrectionQty = useCallback((idx: number, qty: number) => {
     setCorrectionItems(prev => {
@@ -373,6 +416,7 @@ export default function SalesScreen() {
     switch (status) {
       case 'voided': return Colors.error;
       case 'corrected': return Colors.warning;
+      case 'deleted': return Colors.textLight;
       default: return Colors.success;
     }
   }, []);
@@ -381,6 +425,7 @@ export default function SalesScreen() {
     switch (status) {
       case 'voided': return 'VOIDED';
       case 'corrected': return 'CORRECTED';
+      case 'deleted': return 'DELETED';
       default: return 'COMPLETED';
     }
   }, []);
@@ -391,6 +436,7 @@ export default function SalesScreen() {
     const isExpanded = expandedDate === item.date;
     const isToday = item.date === getTodayKey();
     const voidedCount = item.orders.filter(o => o.status === 'voided').length;
+    const deletedCount = item.orders.filter(o => o.status === 'deleted').length;
 
     return (
       <View style={styles.daySection}>
@@ -410,6 +456,7 @@ export default function SalesScreen() {
               <Text style={styles.dayMeta}>
                 {item.orders.length} orders · {item.itemCount} items
                 {voidedCount > 0 ? ` · ${voidedCount} voided` : ''}
+                {deletedCount > 0 ? ` · ${deletedCount} deleted` : ''}
               </Text>
             </View>
           </View>
@@ -427,19 +474,21 @@ export default function SalesScreen() {
           <View style={styles.dayOrders}>
             {item.orders.map(order => {
               const isVoided = order.status === 'voided';
+              const isDeleted = order.status === 'deleted';
+              const isStrikethrough = isVoided || isDeleted;
               const statusColor = getStatusColor(order.status ?? 'completed');
 
               return (
                 <View
                   key={order.id}
-                  style={[styles.orderCard, isVoided && styles.orderCardVoided]}
+                  style={[styles.orderCard, isStrikethrough && styles.orderCardVoided]}
                 >
                   <View style={styles.orderHeader}>
                     <View style={styles.orderHeaderLeft}>
                       <View style={styles.orderInvoiceRow}>
                         <View style={styles.orderInvoiceWrap}>
-                          <Receipt size={12} color={isVoided ? Colors.textLight : Colors.primary} />
-                          <Text style={[styles.orderInvoice, isVoided && styles.orderInvoiceVoided]}>
+                          <Receipt size={12} color={isStrikethrough ? Colors.textLight : Colors.primary} />
+                          <Text style={[styles.orderInvoice, isStrikethrough && styles.orderInvoiceVoided]}>
                             {order.invoiceNumber}
                           </Text>
                         </View>
@@ -464,7 +513,7 @@ export default function SalesScreen() {
                       )}
                     </View>
                     <View style={styles.orderRight}>
-                      <Text style={[styles.orderTotal, isVoided && styles.orderTotalVoided]}>
+                      <Text style={[styles.orderTotal, isStrikethrough && styles.orderTotalVoided]}>
                         {formatCurrency(order.total)}
                       </Text>
                     </View>
@@ -473,7 +522,7 @@ export default function SalesScreen() {
                   <View style={styles.orderItems}>
                     {order.items.map((ci, idx) => (
                       <View key={idx} style={styles.orderItemChip}>
-                        <Text style={[styles.orderItemText, isVoided && styles.orderItemTextVoided]}>
+                        <Text style={[styles.orderItemText, isStrikethrough && styles.orderItemTextVoided]}>
                           {ci.quantity}x {ci.menuItem.name}
                           {ci.selectedAddOns && ci.selectedAddOns.length > 0
                             ? ` (${ci.selectedAddOns.map(sa => sa.addOn.name).join(', ')})`
@@ -483,25 +532,25 @@ export default function SalesScreen() {
                     ))}
                   </View>
 
-                  {!isVoided && (
+                  {!isStrikethrough && (
                     <View style={styles.orderActions}>
                       <TouchableOpacity
                         style={styles.orderActionBtn}
-                        onPress={() => openCorrection(order)}
+                        onPress={() => requestAdminAction('correction', order)}
                       >
                         <Edit3 size={14} color={Colors.warning} />
-                        <Text style={styles.orderActionTextCorrect}>Correct</Text>
+                        <Text style={styles.orderActionTextCorrect}>Correction</Text>
                       </TouchableOpacity>
                       <TouchableOpacity
                         style={styles.orderActionBtn}
-                        onPress={() => handleVoidOrder(order)}
+                        onPress={() => requestAdminAction('void', order)}
                       >
                         <Ban size={14} color={Colors.error} />
                         <Text style={styles.orderActionTextVoid}>Void</Text>
                       </TouchableOpacity>
                       <TouchableOpacity
                         style={styles.orderActionBtn}
-                        onPress={() => handleDeleteOrder(order.id)}
+                        onPress={() => requestAdminAction('delete', order)}
                       >
                         <Trash2 size={14} color={Colors.textLight} />
                         <Text style={styles.orderActionTextDelete}>Delete</Text>
@@ -778,6 +827,56 @@ export default function SalesScreen() {
               <TouchableOpacity style={styles.correctionSaveBtn} onPress={handleCorrection}>
                 <Edit3 size={18} color={Colors.white} />
                 <Text style={styles.correctionSaveBtnText}>Apply Correction</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      <Modal visible={adminPromptVisible} animationType="fade" transparent>
+        <View style={styles.modalOverlay}>
+          <View style={styles.adminModal}>
+            <View style={styles.adminModalHeader}>
+              <Text style={styles.adminModalTitle}>Admin Access Required</Text>
+              <TouchableOpacity
+                onPress={() => {
+                  setAdminPromptVisible(false);
+                  setPendingAdminAction(null);
+                  setAdminPassword('');
+                }}
+              >
+                <X size={20} color={Colors.textLight} />
+              </TouchableOpacity>
+            </View>
+            <Text style={styles.adminModalSubtitle}>
+              Please enter the admin password to perform this action.
+            </Text>
+            <TextInput
+              style={styles.adminModalInput}
+              value={adminPassword}
+              onChangeText={setAdminPassword}
+              placeholder="Admin Password"
+              placeholderTextColor={Colors.textLight}
+              secureTextEntry
+              autoFocus
+              onSubmitEditing={verifyAdminPassword}
+            />
+            <View style={styles.adminModalActions}>
+              <TouchableOpacity
+                style={styles.adminModalCancelBtn}
+                onPress={() => {
+                  setAdminPromptVisible(false);
+                  setPendingAdminAction(null);
+                  setAdminPassword('');
+                }}
+              >
+                <Text style={styles.adminModalCancelText}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.adminModalConfirmBtn}
+                onPress={verifyAdminPassword}
+              >
+                <Text style={styles.adminModalConfirmText}>Confirm</Text>
               </TouchableOpacity>
             </View>
           </View>
@@ -1424,5 +1523,74 @@ const styles = StyleSheet.create({
     color: Colors.white,
     fontSize: 16,
     fontWeight: '700' as const,
+  },
+  adminModal: {
+    backgroundColor: Colors.surface,
+    margin: 24,
+    borderRadius: 20,
+    padding: 24,
+    alignSelf: 'center',
+    width: '90%',
+    maxWidth: 400,
+    shadowColor: Colors.black,
+    shadowOffset: { width: 0, height: 10 },
+    shadowOpacity: 0.2,
+    shadowRadius: 20,
+    elevation: 10,
+  },
+  adminModalHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 12,
+  },
+  adminModalTitle: {
+    fontSize: 20,
+    fontWeight: '700' as const,
+    color: Colors.text,
+  },
+  adminModalSubtitle: {
+    fontSize: 14,
+    color: Colors.textSecondary,
+    marginBottom: 20,
+    lineHeight: 20,
+  },
+  adminModalInput: {
+    backgroundColor: Colors.surfaceAlt,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    borderRadius: 12,
+    padding: 16,
+    fontSize: 16,
+    color: Colors.text,
+    marginBottom: 24,
+  },
+  adminModalActions: {
+    flexDirection: 'row',
+    gap: 12,
+  },
+  adminModalCancelBtn: {
+    flex: 1,
+    paddingVertical: 14,
+    borderRadius: 12,
+    backgroundColor: Colors.surfaceAlt,
+    alignItems: 'center',
+  },
+  adminModalCancelText: {
+    fontSize: 15,
+    fontWeight: '600' as const,
+    color: Colors.textSecondary,
+  },
+  adminModalConfirmBtn: {
+    flex: 1,
+    paddingVertical: 14,
+    borderRadius: 12,
+    backgroundColor: Colors.primary,
+    alignItems: 'center',
+  },
+  adminModalConfirmText: {
+    fontSize: 15,
+    fontWeight: '600' as const,
+    color: Colors.white,
   },
 });

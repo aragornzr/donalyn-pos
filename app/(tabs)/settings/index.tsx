@@ -60,6 +60,8 @@ export default function SettingsScreen() {
   const [invoiceStart, setInvoiceStart] = useState<string>(businessInfo.invoiceRangeStart.toString());
   const [invoiceEnd, setInvoiceEnd] = useState<string>(businessInfo.invoiceRangeEnd.toString());
   const [email, setEmail] = useState<string>(businessInfo.email);
+  const [actionPasswords, setActionPasswords] = useState<string[]>(businessInfo.adminActionPasswords || []);
+  const [newActionPassword, setNewActionPassword] = useState<string>('');
 
   const [detectedPrinters, setDetectedPrinters] = useState<PrinterInfo[]>([]);
   const [isDetecting, setIsDetecting] = useState<boolean>(false);
@@ -131,11 +133,12 @@ export default function SettingsScreen() {
       invoiceRangeStart: startNum,
       invoiceRangeEnd: endNum,
       email: email.trim(),
+      adminActionPasswords: actionPasswords,
     });
 
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     Alert.alert('Saved', 'Settings updated successfully');
-  }, [name, tin, address, phone, invoicePrefix, invoiceStart, invoiceEnd, email, updateBusinessInfo]);
+  }, [name, tin, address, phone, invoicePrefix, invoiceStart, invoiceEnd, email, actionPasswords, updateBusinessInfo]);
 
   const handleOpenAddPrinter = useCallback(() => {
     setAddPrinterName('');
@@ -202,6 +205,22 @@ export default function SettingsScreen() {
       ]
     );
   }, [removeSavedPrinter]);
+
+  const handleAddActionPassword = useCallback(() => {
+    if (!newActionPassword.trim()) return;
+    if (actionPasswords.includes(newActionPassword.trim())) {
+      Alert.alert('Duplicate', 'This password already exists.');
+      return;
+    }
+    setActionPasswords(prev => [...prev, newActionPassword.trim()]);
+    setNewActionPassword('');
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+  }, [newActionPassword, actionPasswords]);
+
+  const handleRemoveActionPassword = useCallback((pw: string) => {
+    setActionPasswords(prev => prev.filter(p => p !== pw));
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+  }, []);
 
   const handleSetDefault = useCallback((printerId: string) => {
     setDefaultPrinter(printerId);
@@ -521,6 +540,50 @@ export default function SettingsScreen() {
           <View style={styles.field}>
             <Text style={styles.label}>Email Address</Text>
             <TextInput style={styles.input} value={email} onChangeText={setEmail} placeholder="you@example.com" placeholderTextColor={Colors.textLight} keyboardType="email-address" autoCapitalize="none" />
+          </View>
+        </View>
+
+        <View style={styles.section}>
+          <View style={styles.sectionHeader}>
+            <View style={[styles.sectionIconWrap, { backgroundColor: Colors.error + '15' }]}>
+              <Shield size={16} color={Colors.error} />
+            </View>
+            <Text style={styles.sectionTitle}>Security Configuration</Text>
+          </View>
+
+          <Text style={styles.fieldHint}>Add Action Passwords that staff can use to approve voids, deletes, and corrections.</Text>
+
+          <View style={styles.passwordList}>
+            {actionPasswords.map((pw, index) => (
+              <View key={index} style={styles.passwordListItem}>
+                <Text style={styles.passwordText}>{'\u2022'.repeat(pw.length)}</Text>
+                <TouchableOpacity onPress={() => handleRemoveActionPassword(pw)}>
+                  <Trash2 size={16} color={Colors.error} />
+                </TouchableOpacity>
+              </View>
+            ))}
+            {actionPasswords.length === 0 && (
+              <Text style={styles.emptyText}>No Action Passwords configured.</Text>
+            )}
+          </View>
+
+          <View style={styles.addPasswordRow}>
+            <TextInput
+              style={[styles.input, styles.addPasswordInput]}
+              value={newActionPassword}
+              onChangeText={setNewActionPassword}
+              placeholder="New admin password"
+              placeholderTextColor={Colors.textLight}
+              secureTextEntry
+              onSubmitEditing={handleAddActionPassword}
+            />
+            <TouchableOpacity
+              style={styles.addPasswordBtn}
+              onPress={handleAddActionPassword}
+              disabled={!newActionPassword.trim()}
+            >
+              <Text style={styles.addPasswordBtnText}>Add</Text>
+            </TouchableOpacity>
           </View>
         </View>
 
@@ -1372,6 +1435,53 @@ const styles = StyleSheet.create({
   connectionTypePicker: {
     flexDirection: 'row' as const,
     gap: 8,
+  },
+  passwordList: {
+    marginTop: 12,
+    gap: 8,
+  },
+  passwordListItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: Colors.white,
+    padding: 12,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: Colors.borderLight,
+  },
+  passwordText: {
+    fontSize: 16,
+    color: Colors.text,
+    letterSpacing: 2,
+  },
+  emptyText: {
+    fontSize: 14,
+    color: Colors.textLight,
+    fontStyle: 'italic',
+    paddingVertical: 8,
+  },
+  addPasswordRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: 12,
+    gap: 8,
+  },
+  addPasswordInput: {
+    flex: 1,
+    marginBottom: 0,
+  },
+  addPasswordBtn: {
+    backgroundColor: Colors.primary,
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  addPasswordBtnText: {
+    color: Colors.white,
+    fontWeight: '600',
   },
   connectionTypeOption: {
     flex: 1,

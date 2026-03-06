@@ -39,9 +39,10 @@ export interface Order {
   items: OrderItem[];
   total: number;
   date: string;
+  time?: string;
   paymentMethod: string;
   invoiceNumber: string;
-  status: 'completed' | 'voided' | 'corrected';
+  status: 'completed' | 'voided' | 'corrected' | 'deleted';
   correctedFrom?: string;
   correctionNote?: string;
   userEmail?: string;
@@ -58,6 +59,17 @@ export interface BusinessInfo {
   currentInvoice: number;
   logoUri: string | null;
   email: string;
+  adminActionPasswords?: string[];
+}
+
+export interface AdminActionLog {
+  id: string;
+  orderId: string;
+  invoiceNumber: string;
+  action: 'void' | 'delete' | 'correction';
+  adminUsername: string;
+  reason?: string;
+  timestamp: string;
 }
 
 export interface PendingSyncRecord {
@@ -107,6 +119,7 @@ export interface SalesSyncRecord {
   totalItems: number;
   syncedAt: string;
   userEmail: string;
+  adminActions?: AdminActionLog[];
 }
 
 export type SalesPeriod = 'daily' | 'weekly' | 'monthly';

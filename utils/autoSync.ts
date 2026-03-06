@@ -31,7 +31,7 @@ async function savePendingRecords(records: PendingSyncRecord[]): Promise<void> {
   }
 }
 
-export async function queueSalesForSync(orders: Order[], userEmail: string): Promise<void> {
+export async function queueSalesForSync(orders: Order[], userEmail: string, adminActions?: import('@/types').AdminActionLog[]): Promise<void> {
   if (orders.length === 0) return;
 
   const dateMap = new Map<string, Order[]>();
@@ -43,7 +43,7 @@ export async function queueSalesForSync(orders: Order[], userEmail: string): Pro
   const pending = await loadPendingRecords();
 
   for (const [date, dayOrders] of dateMap.entries()) {
-    const record = buildSyncRecord(date, dayOrders, userEmail);
+    const record = buildSyncRecord(date, dayOrders, userEmail, adminActions);
     const existingIdx = pending.findIndex(p => p.record.date === date && p.record.userEmail === userEmail);
     const entry: PendingSyncRecord = {
       id: record.id,

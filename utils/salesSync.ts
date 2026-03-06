@@ -1,13 +1,14 @@
-import { Order, SalesSyncRecord, SalesSummary, SalesPeriod } from '@/types';
+import { Order, SalesSyncRecord, SalesSummary, SalesPeriod, AdminActionLog } from '@/types';
 import { generateId, getTodayKey } from '@/utils/helpers';
 import { loadSession } from '@/config/cognito';
 
 export function buildSyncRecord(
   date: string,
   orders: Order[],
-  userEmail: string
+  userEmail: string,
+  adminActions?: AdminActionLog[]
 ): SalesSyncRecord {
-  const activeOrders = orders.filter(o => o.status !== 'voided');
+  const activeOrders = orders.filter(o => o.status !== 'voided' && o.status !== 'deleted');
   return {
     id: generateId(),
     date,
@@ -17,6 +18,7 @@ export function buildSyncRecord(
     totalItems: activeOrders.reduce((s, o) => s + o.items.reduce((si, i) => si + i.quantity, 0), 0),
     syncedAt: new Date().toISOString(),
     userEmail,
+    adminActions,
   };
 }
 
@@ -99,7 +101,7 @@ export function computeSalesSummary(
   referenceDate?: Date
 ): SalesSummary {
   const ref = referenceDate ?? new Date();
-  const activeOrders = orders.filter(o => o.status !== 'voided');
+  const activeOrders = orders.filter(o => o.status !== 'voided' && o.status !== 'deleted');
 
   let startDate: string;
   let endDate: string;

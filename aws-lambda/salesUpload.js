@@ -4,15 +4,17 @@
 // Setup instructions:
 // 1. Create a Lambda function in AWS Console (Node.js 18.x or later)
 // 2. Paste this code as the handler
-// 3. Set environment variable: S3_BUCKET = donalynrpos
-// 4. Give the Lambda's IAM role permission to write to S3 (s3:PutObject on arn:aws:s3:::donalynrpos/*)
+// 3. Set environment variable: DYNAMODB_TABLE = ZeePOS-Sales
+// 4. Give the Lambda's IAM role permission to write to DynamoDB (dynamodb:PutItem on arn:aws:dynamodb:REGION:ACCOUNT:table/ZeePOS-Sales)
 // 5. Create an API Gateway (HTTP API) with a POST route (e.g. /sales)
 // 6. Attach a Cognito authorizer using your User Pool
 // 7. Set the EXPO_PUBLIC_AWS_API_URL env var in your app to the API Gateway URL
 
-const { S3Client, PutObjectCommand } = require('@aws-sdk/client-s3');
+const { DynamoDBClient } = require('@aws-sdk/client-dynamodb');
+const { DynamoDBDocumentClient, PutCommand } = require('@aws-sdk/lib-dynamodb');
 
-const s3 = new S3Client({ region: process.env.AWS_REGION });
+const client = new DynamoDBClient({ region: process.env.AWS_REGION });
+const docClient = DynamoDBDocumentClient.from(client);
 
 exports.handler = async (event) => {
     const headers = {
@@ -38,30 +40,26 @@ exports.handler = async (event) => {
             };
         }
 
-        const bucket = process.env.S3_BUCKET;
-        if (!bucket) {
+        const tableName = process.env.DYNAMODB_TABLE;
+        if (!tableName) {
             return {
                 statusCode: 500,
                 headers,
-                body: JSON.stringify({ error: 'S3_BUCKET environment variable not set' }),
+                body: JSON.stringify({ error: 'DYNAMODB_TABLE environment variable not set' }),
             };
         }
 
-        const key = `sales/${body.userEmail}/${body.date}/${body.id}.json`;
-
-        await s3.send(new PutObjectCommand({
-            Bucket: bucket,
-            Key: key,
-            Body: JSON.stringify(body, null, 2),
-            ContentType: 'application/json',
+        await docClient.send(new PutCommand({
+            TableName: tableName,
+            Item: body,
         }));
 
-        console.log('Sales record uploaded:', key);
+        console.log('Sales record uploaded to DynamoDB:', body.id);
 
         return {
             statusCode: 200,
             headers,
-            body: JSON.stringify({ success: true, message: 'Sales data uploaded successfully', key }),
+            body: JSON.stringify({ success: true, message: 'Sales data uploaded successfully', id: body.id }),
         };
     } catch (error) {
         console.error('Upload error:', error);

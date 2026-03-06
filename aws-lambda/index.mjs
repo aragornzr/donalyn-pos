@@ -1,6 +1,8 @@
-import { S3Client, PutObjectCommand } from '@aws-sdk/client-s3';
+import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
+import { DynamoDBDocumentClient, PutCommand } from '@aws-sdk/lib-dynamodb';
 
-const s3 = new S3Client({ region: process.env.AWS_REGION });
+const client = new DynamoDBClient({ region: process.env.AWS_REGION });
+const docClient = DynamoDBDocumentClient.from(client);
 
 export const handler = async (event) => {
   const headers = {
@@ -26,30 +28,26 @@ export const handler = async (event) => {
       };
     }
 
-    const bucket = process.env.S3_BUCKET;
-    if (!bucket) {
+    const tableName = process.env.DYNAMODB_TABLE;
+    if (!tableName) {
       return {
         statusCode: 500,
         headers,
-        body: JSON.stringify({ error: 'S3_BUCKET environment variable not set' }),
+        body: JSON.stringify({ error: 'DYNAMODB_TABLE environment variable not set' }),
       };
     }
 
-    const key = `sales/${body.userEmail}/${body.date}/${body.id}.json`;
-
-    await s3.send(new PutObjectCommand({
-      Bucket: bucket,
-      Key: key,
-      Body: JSON.stringify(body, null, 2),
-      ContentType: 'application/json',
+    await docClient.send(new PutCommand({
+      TableName: tableName,
+      Item: body,
     }));
 
-    console.log('Sales record uploaded:', key);
+    console.log('Sales record uploaded to DynamoDB:', body.id);
 
     return {
       statusCode: 200,
       headers,
-      body: JSON.stringify({ success: true, message: 'Sales data uploaded successfully', key }),
+      body: JSON.stringify({ success: true, message: 'Sales data uploaded successfully', id: body.id }),
     };
   } catch (error) {
     console.error('Upload error:', error);

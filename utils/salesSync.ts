@@ -4,15 +4,14 @@ import { loadSession } from '@/config/cognito';
 
 export function buildSyncRecord(
   order: Order,
-  userEmail: string,
-  adminActions?: AdminActionLog[]
+  userEmail: string
 ): SalesSyncRecord {
   const productString = order.items
     .map(i => `${i.quantity}x ${i.menuItem.name}`)
     .join(', ');
 
-  const adminInputString = adminActions && adminActions.length > 0
-    ? adminActions.map(a => `[${a.action.toUpperCase()} by ${a.adminUsername}]`).join('; ')
+  const adminInputString = order.adminLogs && order.adminLogs.length > 0
+    ? order.adminLogs.map(a => `[${a.action.toUpperCase()} at ${new Date(a.timestamp).toLocaleTimeString()}] ${a.reason ? `Reason: ${a.reason}` : ''}`).join('; ')
     : '';
 
   return {
@@ -46,11 +45,14 @@ export async function uploadSalesToAws(
     let authHeader: Record<string, string> = {};
     try {
       const session = await loadSession();
-      if (session?.idToken) {
-        authHeader = { 'Authorization': `Bearer ${session.idToken}` };
+      if (!session?.idToken) {
+        console.log('[SalesSync] Missing auth token - aborting sync for security');
+        return { success: false, message: 'Unauthorized. Could not retrieve authentication token. Please sign in again.' };
       }
+      authHeader = { 'Authorization': session.idToken }; // AWS API Gateway REST Authorizers expect the raw token by default
     } catch (e) {
-      console.log('[SalesSync] Could not load auth token, sending without auth:', e);
+      console.log('[SalesSync] Could not load auth token - aborting:', e);
+      return { success: false, message: 'Authentication error. Please sign in again.' };
     }
 
     const response = await fetch(apiUrl, {

@@ -4,7 +4,11 @@ import { buildSyncRecord, uploadSalesToAws } from '@/utils/salesSync';
 import { getTodayKey } from '@/utils/helpers';
 import { checkConnectivity, addConnectivityListener } from '@/utils/connectivityCheck';
 
-const PENDING_SYNC_KEY = 'zeepos_pending_sync';
+const getPendingSyncKey = (email?: string) => {
+  if (!email) return 'zeepos_pending_sync';
+  const safeEmail = email.toLowerCase().replace(/[^a-z0-9@.-]/g, '');
+  return `zeepos_pending_sync_${safeEmail}`;
+};
 const LAST_SYNC_KEY = 'zeepos_last_sync_time';
 const SYNC_INTERVAL = 5 * 60 * 1000;
 const RETRY_DELAY = 10000;
@@ -13,9 +17,9 @@ let syncIntervalId: ReturnType<typeof setInterval> | null = null;
 let connectivityUnsubscribe: (() => void) | null = null;
 let isSyncing = false;
 
-async function loadPendingRecords(): Promise<PendingSyncRecord[]> {
+async function loadPendingRecords(email?: string): Promise<PendingSyncRecord[]> {
   try {
-    const stored = await AsyncStorage.getItem(PENDING_SYNC_KEY);
+    const stored = await AsyncStorage.getItem(getPendingSyncKey(email));
     return stored ? JSON.parse(stored) : [];
   } catch (e) {
     console.log('[AutoSync] Error loading pending records:', e);
@@ -23,22 +27,21 @@ async function loadPendingRecords(): Promise<PendingSyncRecord[]> {
   }
 }
 
-async function savePendingRecords(records: PendingSyncRecord[]): Promise<void> {
+async function savePendingRecords(records: PendingSyncRecord[], email?: string): Promise<void> {
   try {
-    await AsyncStorage.setItem(PENDING_SYNC_KEY, JSON.stringify(records));
+    await AsyncStorage.setItem(getPendingSyncKey(email), JSON.stringify(records));
   } catch (e) {
     console.log('[AutoSync] Error saving pending records:', e);
   }
 }
 
-export async function queueSalesForSync(orders: Order[], userEmail: string, adminActions?: import('@/types').AdminActionLog[]): Promise<void> {
+export async function queueSalesForSync(orders: Order[], userEmail: string): Promise<void> {
   if (orders.length === 0) return;
 
-  const pending = await loadPendingRecords();
+  const pending = await loadPendingRecords(userEmail);
 
   for (const o of orders) {
-    const actionsForOrder = adminActions?.filter(a => a.orderId === o.id);
-    const record = buildSyncRecord(o, userEmail, actionsForOrder && actionsForOrder.length > 0 ? actionsForOrder : undefined);
+    const record = buildSyncRecord(o, userEmail);
 
     const existingIdx = pending.findIndex(p => p.record.transaction_id === o.id);
     const entry: PendingSyncRecord = {
@@ -54,14 +57,14 @@ export async function queueSalesForSync(orders: Order[], userEmail: string, admi
     }
   }
 
-  await savePendingRecords(pending);
+  await savePendingRecords(pending, userEmail);
   console.log('[AutoSync] Queued', orders.length, 'receipt(s) for sync. Total pending:', pending.length);
 }
 
-export async function processPendingSync(onSynced?: (ids: string[]) => void): Promise<{ synced: number; failed: number; pending: number; lastSyncTime: string | null }> {
+export async function processPendingSync(userEmail?: string, onSynced?: (ids: string[]) => void): Promise<{ synced: number; failed: number; pending: number; lastSyncTime: string | null }> {
   if (isSyncing) {
     console.log('[AutoSync] Already syncing, skipping');
-    const count = await getPendingCount();
+    const count = await getPendingCount(userEmail);
     return { synced: 0, failed: 0, pending: count, lastSyncTime: null };
   }
 
@@ -72,11 +75,11 @@ export async function processPendingSync(onSynced?: (ids: string[]) => void): Pr
     const online = await checkConnectivity();
     if (!online) {
       console.log('[AutoSync] Offline, will retry when connection is available');
-      const count = await getPendingCount();
+      const count = await getPendingCount(userEmail);
       return { synced: 0, failed: 0, pending: count, lastSyncTime: null };
     }
 
-    const pending = await loadPendingRecords();
+    const pending = await loadPendingRecords(userEmail);
     if (pending.length === 0) {
       console.log('[AutoSync] No pending records to sync');
       return { synced: 0, failed: 0, pending: 0, lastSyncTime: null };
@@ -108,7 +111,7 @@ export async function processPendingSync(onSynced?: (ids: string[]) => void): Pr
       }
     }
 
-    await savePendingRecords(remaining);
+    await savePendingRecords(remaining, userEmail);
 
     const lastSyncTime = synced > 0 ? new Date().toISOString() : null;
     if (lastSyncTime) {
@@ -124,7 +127,7 @@ export async function processPendingSync(onSynced?: (ids: string[]) => void): Pr
     if (remaining.length > 0) {
       console.log('[AutoSync] Will retry failed records in', RETRY_DELAY / 1000, 'seconds');
       setTimeout(() => {
-        processPendingSyncWithCallback(null);
+        processPendingSyncWithCallback(userEmail, null);
       }, RETRY_DELAY);
     }
 
@@ -142,17 +145,18 @@ export function setOnOrdersSyncedCallback(callback: (syncedIds: string[]) => voi
 }
 
 async function processPendingSyncWithCallback(
+  userEmail: string | undefined,
   onComplete: ((result: { synced: number; failed: number; pending: number; lastSyncTime: string | null }) => void) | null
 ): Promise<void> {
   const callback = onComplete ?? currentOnSyncComplete;
-  const result = await processPendingSync(currentOnOrdersSynced ?? undefined);
+  const result = await processPendingSync(userEmail, currentOnOrdersSynced ?? undefined);
   if (callback) {
     callback(result);
   }
 }
 
-export async function getPendingCount(): Promise<number> {
-  const pending = await loadPendingRecords();
+export async function getPendingCount(userEmail?: string): Promise<number> {
+  const pending = await loadPendingRecords(userEmail);
   return pending.length;
 }
 
@@ -165,7 +169,7 @@ export async function getLastSyncTime(): Promise<string | null> {
 }
 
 export function startAutoSync(
-  getOrdersRef: () => Order[],
+  getOrders: () => Order[],
   getUserEmail: () => string | undefined,
   onSyncComplete?: (result: { synced: number; failed: number; pending: number; lastSyncTime: string | null }) => void
 ): void {
@@ -174,6 +178,8 @@ export function startAutoSync(
     return;
   }
 
+  isSyncing = false;
+
   console.log('[AutoSync] Starting auto-sync, interval:', SYNC_INTERVAL, 'ms');
 
   if (onSyncComplete) {
@@ -181,22 +187,23 @@ export function startAutoSync(
   }
 
   const doSync = async () => {
+    if (isSyncing) return;
+
     const email = getUserEmail();
     if (!email) {
-      console.log('[AutoSync] No user email, skipping');
+      console.log('[AutoSync] No user email, skipping sync');
       return;
     }
 
-    const currentOrders = getOrdersRef();
-    console.log('[AutoSync] Current orders count:', currentOrders.length);
-    const todayOrders = currentOrders.filter(o => o.date.split('T')[0] === getTodayKey());
+    const unsyncedOrders = getOrders().filter(o => !o.isSynced);
+    console.log('[AutoSync] Current unsynced orders count:', unsyncedOrders.length);
 
-    if (todayOrders.length > 0) {
-      console.log('[AutoSync] Queuing', todayOrders.length, 'today orders for sync');
-      await queueSalesForSync(todayOrders, email);
+    if (unsyncedOrders.length > 0) {
+      console.log('[AutoSync] Queuing', unsyncedOrders.length, 'unsynced orders for sync');
+      await queueSalesForSync(unsyncedOrders, email);
     }
 
-    const result = await processPendingSync();
+    const result = await processPendingSync(email);
     if (onSyncComplete) {
       onSyncComplete(result);
     }
@@ -207,7 +214,8 @@ export function startAutoSync(
   connectivityUnsubscribe = addConnectivityListener(async (online) => {
     if (online) {
       console.log('[AutoSync] Connection restored! Triggering immediate sync...');
-      const pendingCount = await getPendingCount();
+      const email = getUserEmail();
+      const pendingCount = await getPendingCount(email);
       if (pendingCount > 0) {
         console.log('[AutoSync]', pendingCount, 'pending records found, syncing now...');
         await doSync();

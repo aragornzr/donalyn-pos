@@ -272,6 +272,14 @@ export const [AuthProvider, useAuth] = createContextHook(() => {
 
     justVerified,
     clearJustVerified: useCallback(() => setJustVerified(false), []),
+    clearErrors: useCallback(() => {
+      resetSignUp();
+      resetConfirmSignUp();
+      resetLogin();
+      resetResendCode();
+      resetForgotPassword();
+      resetConfirmReset();
+    }, [resetSignUp, resetConfirmSignUp, resetLogin, resetResendCode, resetForgotPassword, resetConfirmReset]),
     cancelOtp,
     logout,
   };

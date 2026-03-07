@@ -43,6 +43,7 @@ export default function LoginScreen() {
     justVerified,
     clearJustVerified,
     cancelOtp,
+    clearErrors,
   } = useAuth();
 
   const [email, setEmail] = useState<string>('');
@@ -263,13 +264,16 @@ export default function LoginScreen() {
     if (justVerified && authScreen === 'login') {
       setSuccessMessage('Email verified successfully! Please sign in.');
       setIsSignUpMode(false);
+      setLocalError(null);
+      if (clearErrors) clearErrors();
       clearJustVerified();
     }
-  }, [justVerified, authScreen, clearJustVerified]);
+  }, [justVerified, authScreen, clearJustVerified, clearErrors]);
 
   const handleBack = () => {
     setLocalError(null);
     setSuccessMessage(null);
+    if (clearErrors) clearErrors();
     setOtpDigits(Array(OTP_LENGTH).fill(''));
     setNewPassword('');
     cancelOtp();

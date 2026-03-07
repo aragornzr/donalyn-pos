@@ -20,7 +20,7 @@ import {
   Camera, Building2, FileText, Mail, Save, LogOut, User, Shield,
   Printer, Bluetooth, Wifi, RefreshCw, CheckCircle2,
   Plus, Trash2, Star, ChevronRight, ExternalLink, Info,
-  X, CircleDot,
+  X, CircleDot, Database, AlertTriangle, Lock
 } from 'lucide-react-native';
 import Colors from '@/constants/colors';
 import { useApp } from '@/contexts/AppContext';
@@ -48,7 +48,7 @@ export default function SettingsScreen() {
   const {
     businessInfo, updateBusinessInfo,
     printerConfig, addSavedPrinter, removeSavedPrinter,
-    setDefaultPrinter, updatePrinterConfig,
+    setDefaultPrinter, updatePrinterConfig, bulkDeleteOrders
   } = useApp();
   const { user, logout } = useAuth();
 
@@ -62,6 +62,10 @@ export default function SettingsScreen() {
   const [email, setEmail] = useState<string>(businessInfo.email);
   const [actionPasswords, setActionPasswords] = useState<string[]>(businessInfo.adminActionPasswords || []);
   const [newActionPassword, setNewActionPassword] = useState<string>('');
+
+  const [showAdminPrompt, setShowAdminPrompt] = useState<boolean>(false);
+  const [adminPassword, setAdminPassword] = useState<string>('');
+  const [pendingDeleteAction, setPendingDeleteAction] = useState<number | null>(null); // holds days parameter
 
   const [detectedPrinters, setDetectedPrinters] = useState<PrinterInfo[]>([]);
   const [isDetecting, setIsDetecting] = useState<boolean>(false);
@@ -234,6 +238,52 @@ export default function SettingsScreen() {
     }
     openBluetoothSettings();
   }, []);
+
+  const requestBulkDelete = useCallback((days: number) => {
+    setPendingDeleteAction(days);
+    setAdminPassword('');
+    setShowAdminPrompt(true);
+  }, []);
+
+  const verifyAdminPassword = useCallback(() => {
+    const validPasswords = businessInfo.adminActionPasswords || [];
+    const trimmedInput = adminPassword.trim();
+    const isValid = validPasswords.includes(trimmedInput) || (validPasswords.length === 0 && trimmedInput === 'admin123');
+
+    if (isValid) {
+      setShowAdminPrompt(false);
+      if (pendingDeleteAction !== null) {
+
+        const periodLabels: Record<number, string> = {
+          1: '1 Day',
+          7: '1 Week',
+          30: '1 Month'
+        };
+        const periodStr = periodLabels[pendingDeleteAction] || `${pendingDeleteAction} days`;
+
+        Alert.alert(
+          'Confirm Bulk Delete',
+          `Are you absolutely sure you want to delete all transactions older than ${periodStr}?\n\n(The logic will strictly preserve all sales from the most recent 7 days).`,
+          [
+            { text: 'Cancel', style: 'cancel' },
+            {
+              text: 'Purge Sales',
+              style: 'destructive',
+              onPress: () => {
+                bulkDeleteOrders(pendingDeleteAction, `Admin requested delete past ${periodStr}`);
+                Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+                Alert.alert('Success', 'Old sales have been cleaned up.');
+              }
+            }
+          ]
+        );
+      }
+      setPendingDeleteAction(null);
+    } else {
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+      Alert.alert('Access Denied', 'Incorrect admin password.');
+    }
+  }, [adminPassword, businessInfo.adminActionPasswords, pendingDeleteAction]);
 
   const allPrinters = [...detectedPrinters, ...printerConfig.savedPrinters];
 
@@ -587,6 +637,49 @@ export default function SettingsScreen() {
           </View>
         </View>
 
+        <View style={styles.section}>
+          <View style={styles.sectionHeader}>
+            <View style={[styles.sectionIconWrap, { backgroundColor: Colors.error + '15' }]}>
+              <Database size={16} color={Colors.error} />
+            </View>
+            <Text style={styles.sectionTitle}>Data Management</Text>
+          </View>
+
+          <View style={styles.warningCard}>
+            <AlertTriangle size={20} color={Colors.error} style={{ marginRight: 8 }} />
+            <Text style={styles.warningText}>
+              Purging sales will permanently delete transaction data from the device and signal AWS to drop those records. The application will ALWAYS protect the most recent 7 days of sales.
+            </Text>
+          </View>
+
+          <TouchableOpacity
+            style={[styles.menuActionBtn, { borderColor: Colors.border, borderWidth: 1, marginTop: 12 }]}
+            onPress={() => requestBulkDelete(30)}
+            activeOpacity={0.7}
+          >
+            <Trash2 size={16} color={Colors.error} />
+            <Text style={[styles.menuActionText, { color: Colors.error }]}>Delete Older Than 1 Month</Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={[styles.menuActionBtn, { borderColor: Colors.border, borderWidth: 1, marginTop: 12 }]}
+            onPress={() => requestBulkDelete(7)}
+            activeOpacity={0.7}
+          >
+            <Trash2 size={16} color={Colors.error} />
+            <Text style={[styles.menuActionText, { color: Colors.error }]}>Delete Older Than 1 Week</Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={[styles.menuActionBtn, { borderColor: Colors.border, borderWidth: 1, marginTop: 12 }]}
+            onPress={() => requestBulkDelete(1)}
+            activeOpacity={0.7}
+          >
+            <Trash2 size={16} color={Colors.error} />
+            <Text style={[styles.menuActionText, { color: Colors.error }]}>Delete Older Than 1 Day (Keeps Last 7 Days)</Text>
+          </TouchableOpacity>
+        </View>
+
         <TouchableOpacity style={styles.saveButton} onPress={handleSave} activeOpacity={0.85} testID="save-settings">
           <Save size={18} color={Colors.white} />
           <Text style={styles.saveButtonText}>Save Settings</Text>
@@ -798,36 +891,54 @@ export default function SettingsScreen() {
                 </View>
               </>
             )}
-
-            {/* Paper Width */}
-            <View style={styles.modalField}>
-              <Text style={styles.modalLabel}>Paper Width</Text>
-              <View style={styles.paperWidthPicker}>
-                {paperWidths.map((pw) => (
-                  <TouchableOpacity
-                    key={pw}
-                    style={[
-                      styles.paperWidthPickerOption,
-                      addPrinterPaper === pw && styles.paperWidthPickerOptionActive,
-                    ]}
-                    onPress={() => setAddPrinterPaper(pw)}
-                    activeOpacity={0.7}
-                  >
-                    <CircleDot size={16} color={addPrinterPaper === pw ? '#0D47A1' : Colors.textLight} />
-                    <View>
-                      <Text style={[
-                        styles.paperWidthPickerText,
-                        addPrinterPaper === pw && styles.paperWidthPickerTextActive,
-                      ]}>{pw}</Text>
-                      <Text style={styles.paperWidthPickerDesc}>
-                        {pw === '58mm' ? 'Small thermal (32 chars/line)' : 'Standard thermal (48 chars/line)'}
-                      </Text>
-                    </View>
-                  </TouchableOpacity>
-                ))}
-              </View>
-            </View>
           </ScrollView>
+        </View>
+      </Modal>
+
+      {/* Admin Action Authorizer Modal */}
+      <Modal
+        visible={showAdminPrompt}
+        transparent={true}
+        animationType="fade"
+        onRequestClose={() => setShowAdminPrompt(false)}
+      >
+        <View style={styles.adminModalOverlay}>
+          <View style={styles.adminModalContainer}>
+            <View style={styles.adminModalHeader}>
+              <Lock size={20} color={Colors.error} />
+              <Text style={styles.adminModalTitle}>Admin Access Required</Text>
+            </View>
+
+            <Text style={styles.adminModalDesc}>
+              Please enter an admin password to authorize the data purge.
+            </Text>
+
+            <TextInput
+              style={styles.adminModalInput}
+              value={adminPassword}
+              onChangeText={setAdminPassword}
+              placeholder="Admin Password"
+              placeholderTextColor={Colors.textLight}
+              secureTextEntry
+              autoFocus
+              onSubmitEditing={verifyAdminPassword}
+            />
+
+            <View style={styles.adminModalActions}>
+              <TouchableOpacity
+                style={[styles.adminModalBtn, styles.adminModalBtnCancel]}
+                onPress={() => setShowAdminPrompt(false)}
+              >
+                <Text style={styles.adminModalBtnTextCancel}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.adminModalBtn, styles.adminModalBtnConfirm]}
+                onPress={verifyAdminPassword}
+              >
+                <Text style={styles.adminModalBtnTextConfirm}>Verify & Purge</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
         </View>
       </Modal>
     </View>
@@ -1596,5 +1707,104 @@ const styles = StyleSheet.create({
     fontSize: 11,
     color: Colors.textLight,
     marginTop: 2,
+  },
+  warningCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: Colors.error + '15',
+    padding: 12,
+    borderRadius: 8,
+    marginBottom: 8,
+  },
+  warningText: {
+    flex: 1,
+    fontSize: 12,
+    color: Colors.error,
+    lineHeight: 16,
+  },
+  menuActionBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    paddingVertical: 14,
+    borderRadius: 12,
+  },
+  menuActionText: {
+    fontSize: 15,
+    fontWeight: '600',
+  },
+  adminModalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.5)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 20,
+  },
+  adminModalContainer: {
+    width: '100%',
+    maxWidth: 400,
+    backgroundColor: Colors.surface,
+    borderRadius: 16,
+    padding: 24,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.15,
+    shadowRadius: 12,
+    elevation: 8,
+  },
+  adminModalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginBottom: 12,
+  },
+  adminModalTitle: {
+    fontSize: 18,
+    fontWeight: '700',
+    color: Colors.text,
+  },
+  adminModalDesc: {
+    fontSize: 14,
+    color: Colors.textSecondary,
+    marginBottom: 20,
+    lineHeight: 20,
+  },
+  adminModalInput: {
+    backgroundColor: Colors.surfaceAlt,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    borderRadius: 10,
+    padding: 14,
+    fontSize: 16,
+    color: Colors.text,
+    marginBottom: 24,
+  },
+  adminModalActions: {
+    flexDirection: 'row',
+    gap: 12,
+  },
+  adminModalBtn: {
+    flex: 1,
+    paddingVertical: 14,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  adminModalBtnCancel: {
+    backgroundColor: Colors.surfaceAlt,
+  },
+  adminModalBtnConfirm: {
+    backgroundColor: Colors.error,
+  },
+  adminModalBtnTextCancel: {
+    fontSize: 15,
+    fontWeight: '600',
+    color: Colors.textSecondary,
+  },
+  adminModalBtnTextConfirm: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: Colors.white,
   },
 });

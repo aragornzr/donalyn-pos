@@ -34,7 +34,7 @@ export default function SalesScreen() {
     orders, deleteOrder, voidOrder, correctOrder,
     lastSyncTime, syncStatus, pendingSyncCount,
     setSyncStatus, setLastSyncTime, setPendingSyncCount,
-    businessInfo, logAdminAction, adminActions
+    businessInfo, logAdminAction
   } = useApp();
   const { user } = useAuth();
   const [expandedDate, setExpandedDate] = useState<string | null>(getTodayKey());
@@ -119,8 +119,8 @@ export default function SalesScreen() {
       setIsOffline(!online);
 
       if (!online) {
-        await queueSalesForSync(todayOrders, user.email, adminActions);
-        const count = await getPendingCount();
+        await queueSalesForSync(todayOrders, user.email);
+        const count = await getPendingCount(user.email);
         setPendingSyncCount(count);
         setSyncStatus('idle');
         Alert.alert('Queued', 'Sales data has been queued and will upload when internet is available.');
@@ -130,14 +130,13 @@ export default function SalesScreen() {
         let lastErrorMsg = '';
 
         for (const o of todayOrders) {
-          const actionsForOrder = adminActions?.filter(a => a.orderId === o.id);
-          const record = buildSyncRecord(o, user.email, actionsForOrder && actionsForOrder.length > 0 ? actionsForOrder : undefined);
+          const record = buildSyncRecord(o, user.email);
           const result = await uploadSalesToAws(record);
           if (result.success) successCount++;
           else {
             failCount++;
             lastErrorMsg = result.message;
-            await queueSalesForSync([o], user.email, adminActions);
+            await queueSalesForSync([o], user.email);
           }
         }
 
@@ -145,11 +144,11 @@ export default function SalesScreen() {
           const now = new Date().toISOString();
           setLastSyncTime(now);
           setSyncStatus('success');
-          setPendingSyncCount(await getPendingCount());
+          setPendingSyncCount(await getPendingCount(user.email));
           Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
           Alert.alert('Upload Complete', `${successCount} order(s) uploaded successfully.`);
         } else {
-          setPendingSyncCount(await getPendingCount());
+          setPendingSyncCount(await getPendingCount(user.email));
           setSyncStatus('error');
           Alert.alert('Queued', `Upload failed for ${failCount} orders: ${lastErrorMsg}\n\nData has been queued for automatic retry.`);
         }
@@ -190,8 +189,8 @@ export default function SalesScreen() {
               setIsOffline(!online);
 
               if (!online) {
-                await queueSalesForSync(unsyncedOrders, user.email, adminActions);
-                const count = await getPendingCount();
+                await queueSalesForSync(unsyncedOrders, user.email);
+                const count = await getPendingCount(user.email);
                 setPendingSyncCount(count);
                 setSyncStatus('idle');
                 Alert.alert('Queued', 'All sales data has been queued and will upload when internet is available.');
@@ -200,15 +199,14 @@ export default function SalesScreen() {
                 let failCount = 0;
 
                 for (const o of unsyncedOrders) {
-                  const actionsForOrder = adminActions?.filter(a => a.orderId === o.id);
-                  const record = buildSyncRecord(o, user.email, actionsForOrder && actionsForOrder.length > 0 ? actionsForOrder : undefined);
+                  const record = buildSyncRecord(o, user.email);
                   console.log('[Sales] Uploading order:', o.id);
                   const result = await uploadSalesToAws(record);
                   if (result.success) {
                     successCount++;
                   } else {
                     failCount++;
-                    await queueSalesForSync([o], user.email, adminActions);
+                    await queueSalesForSync([o], user.email);
                     console.log('[Sales] Upload failed for order:', o.id, result.message);
                   }
                 }
@@ -216,7 +214,7 @@ export default function SalesScreen() {
                 const now = new Date().toISOString();
                 setLastSyncTime(now);
                 setSyncStatus(failCount === 0 ? 'success' : 'error');
-                const count = await getPendingCount();
+                const count = await getPendingCount(user.email);
                 setPendingSyncCount(count);
                 Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
                 Alert.alert(
@@ -257,7 +255,7 @@ export default function SalesScreen() {
         return;
       }
 
-      const result = await processPendingSync();
+      const result = await processPendingSync(user?.email);
       if (result.synced > 0) {
         setLastSyncTime(result.lastSyncTime);
         setSyncStatus('success');
@@ -349,7 +347,8 @@ export default function SalesScreen() {
 
   const verifyAdminPassword = useCallback(() => {
     const validPasswords = businessInfo.adminActionPasswords || [];
-    const isValid = validPasswords.includes(adminPassword) || (validPasswords.length === 0 && adminPassword === 'admin123');
+    const trimmedInput = adminPassword.trim();
+    const isValid = validPasswords.includes(trimmedInput) || (validPasswords.length === 0 && trimmedInput === 'admin123');
 
     if (isValid) {
       setAdminPromptVisible(false);

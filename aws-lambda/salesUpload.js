@@ -10,7 +10,7 @@
 // 6. Attach a Cognito authorizer using your User Pool
 // 7. Set the EXPO_PUBLIC_AWS_API_URL env var in your app to the API Gateway URL
 
-const { DynamoDBClient } = require('@aws-sdk/client-dynamodb');
+const { DynamoDBClient, CreateTableCommand } = require('@aws-sdk/client-dynamodb');
 const { DynamoDBDocumentClient, PutCommand } = require('@aws-sdk/lib-dynamodb');
 
 const client = new DynamoDBClient({ region: process.env.AWS_REGION });
@@ -30,6 +30,16 @@ exports.handler = async (event) => {
     }
 
     try {
+        // Enforce Authorization header fallback check
+        const authHeader = event.headers?.authorization || event.headers?.Authorization;
+        if (!authHeader) {
+            return {
+                statusCode: 401,
+                headers,
+                body: JSON.stringify({ error: 'Unauthorized: Missing Authorization header. Ensure API Gateway Authorizer is configured.' }),
+            };
+        }
+
         const body = typeof event.body === 'string' ? JSON.parse(event.body) : event.body;
 
         if (!body || !body.transaction_id || !body.store_id || !body.date) {
@@ -49,10 +59,45 @@ exports.handler = async (event) => {
             };
         }
 
-        await docClient.send(new PutCommand({
-            TableName: tableName,
-            Item: body,
-        }));
+        // Schema Sanitization: Only allow known fields into DynamoDB to prevent injection
+        const sanitizedItem = {
+            transaction_id: String(body.transaction_id),
+            store_id: String(body.store_id),
+            date: String(body.date),
+            product: body.product ? String(body.product) : undefined,
+            price: typeof body.price === 'number' ? body.price : Number(body.price) || 0,
+            time: body.time ? String(body.time) : undefined,
+            admin_input: body.admin_input ? String(body.admin_input) : undefined,
+            syncedAt: body.syncedAt ? String(body.syncedAt) : new Date().toISOString(),
+            status: body.status ? String(body.status) : undefined,
+            paymentMethod: body.paymentMethod ? String(body.paymentMethod) : undefined,
+        };
+
+        try {
+            await docClient.send(new PutCommand({
+                TableName: tableName,
+                Item: sanitizedItem,
+            }));
+        } catch (err) {
+            if (err.name === 'ResourceNotFoundException') {
+                console.log(`Table ${tableName} not found. Initiating creation...`);
+                await client.send(new CreateTableCommand({
+                    TableName: tableName,
+                    AttributeDefinitions: [{ AttributeName: 'transaction_id', AttributeType: 'S' }],
+                    KeySchema: [{ AttributeName: 'transaction_id', KeyType: 'HASH' }],
+                    BillingMode: 'PAY_PER_REQUEST'
+                }));
+
+                return {
+                    statusCode: 202,
+                    headers,
+                    body: JSON.stringify({
+                        error: 'Database table was missing and is being created right now. Please retry in about 15-30 seconds.'
+                    }),
+                };
+            }
+            throw err;
+        }
 
         console.log('Sales record uploaded to DynamoDB:', body.transaction_id);
 

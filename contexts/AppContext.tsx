@@ -9,7 +9,14 @@ import { generateId, padInvoice, formatTime } from '@/utils/helpers';
 import { startAutoSync, stopAutoSync, getLastSyncTime, getPendingCount } from '@/utils/autoSync';
 import { startConnectivityMonitor, stopConnectivityMonitor } from '@/utils/connectivityCheck';
 
-const STORAGE_KEYS = {
+const getStorageKey = (baseKey: string, email?: string | null) => {
+  if (!email) return baseKey; // Fallback to global if strictly offline/anonymous
+  // Sanitize email for storage key to avoid weird character issues
+  const safeEmail = email.toLowerCase().replace(/[^a-z0-9@.-]/g, '');
+  return `${baseKey}_${safeEmail}`;
+};
+
+const BASE_STORAGE_KEYS = {
   CATEGORIES: 'zeepos_categories',
   MENU_ITEMS: 'zeepos_menu_items',
   ORDERS: 'zeepos_orders',
@@ -75,14 +82,16 @@ export const [AppProvider, useApp] = createContextHook(() => {
   const { user } = useAuth();
 
   const initQuery = useQuery({
-    queryKey: ['init'],
+    queryKey: ['init', user?.email], // Refetch and swap data whenever the user logs in/out!
     queryFn: async () => {
+      const email = user?.email; // Bind to current tenant
+
       const [cats, items, ords, biz, pConf] = await Promise.all([
-        loadFromStorage<Category[]>(STORAGE_KEYS.CATEGORIES, defaultCategories),
-        loadFromStorage<MenuItem[]>(STORAGE_KEYS.MENU_ITEMS, defaultMenuItems),
-        loadFromStorage<Order[]>(STORAGE_KEYS.ORDERS, []),
-        loadFromStorage<BusinessInfo>(STORAGE_KEYS.BUSINESS_INFO, defaultBusinessInfo),
-        loadFromStorage<PrinterConfig>(STORAGE_KEYS.PRINTER_CONFIG, defaultPrinterConfig),
+        loadFromStorage<Category[]>(getStorageKey(BASE_STORAGE_KEYS.CATEGORIES, email), defaultCategories),
+        loadFromStorage<MenuItem[]>(getStorageKey(BASE_STORAGE_KEYS.MENU_ITEMS, email), defaultMenuItems),
+        loadFromStorage<Order[]>(getStorageKey(BASE_STORAGE_KEYS.ORDERS, email), []),
+        loadFromStorage<BusinessInfo>(getStorageKey(BASE_STORAGE_KEYS.BUSINESS_INFO, email), defaultBusinessInfo),
+        loadFromStorage<PrinterConfig>(getStorageKey(BASE_STORAGE_KEYS.PRINTER_CONFIG, email), defaultPrinterConfig),
       ]);
       return { categories: cats, menuItems: items, orders: ords, businessInfo: biz, printerConfig: pConf };
     },
@@ -90,7 +99,7 @@ export const [AppProvider, useApp] = createContextHook(() => {
   });
 
   useEffect(() => {
-    if (initQuery.data && !isInitialized) {
+    if (initQuery.data) {
       setCategories(initQuery.data.categories);
       setMenuItems(initQuery.data.menuItems);
       setOrders(initQuery.data.orders);
@@ -98,26 +107,26 @@ export const [AppProvider, useApp] = createContextHook(() => {
       setPrinterConfig(initQuery.data.printerConfig);
       setIsInitialized(true);
     }
-  }, [initQuery.data, isInitialized]);
+  }, [initQuery.data]);
 
   const { mutate: saveCategories } = useMutation({
-    mutationFn: (cats: Category[]) => saveToStorage(STORAGE_KEYS.CATEGORIES, cats),
+    mutationFn: (cats: Category[]) => saveToStorage(getStorageKey(BASE_STORAGE_KEYS.CATEGORIES, user?.email), cats),
   });
 
   const { mutate: saveMenuItems } = useMutation({
-    mutationFn: (items: MenuItem[]) => saveToStorage(STORAGE_KEYS.MENU_ITEMS, items),
+    mutationFn: (items: MenuItem[]) => saveToStorage(getStorageKey(BASE_STORAGE_KEYS.MENU_ITEMS, user?.email), items),
   });
 
   const { mutate: saveOrders } = useMutation({
-    mutationFn: (ords: Order[]) => saveToStorage(STORAGE_KEYS.ORDERS, ords),
+    mutationFn: (ords: Order[]) => saveToStorage(getStorageKey(BASE_STORAGE_KEYS.ORDERS, user?.email), ords),
   });
 
   const { mutate: saveBusinessInfo } = useMutation({
-    mutationFn: (biz: BusinessInfo) => saveToStorage(STORAGE_KEYS.BUSINESS_INFO, biz),
+    mutationFn: (biz: BusinessInfo) => saveToStorage(getStorageKey(BASE_STORAGE_KEYS.BUSINESS_INFO, user?.email), biz),
   });
 
   const { mutate: savePrinterConfig } = useMutation({
-    mutationFn: (conf: PrinterConfig) => saveToStorage(STORAGE_KEYS.PRINTER_CONFIG, conf),
+    mutationFn: (conf: PrinterConfig) => saveToStorage(getStorageKey(BASE_STORAGE_KEYS.PRINTER_CONFIG, user?.email), conf),
   });
 
   const ordersRef = useRef<Order[]>(orders);
@@ -167,7 +176,7 @@ export const [AppProvider, useApp] = createContextHook(() => {
             return o;
           });
           if (mutated) {
-            saveToStorage(STORAGE_KEYS.ORDERS, next);
+            saveToStorage(getStorageKey(BASE_STORAGE_KEYS.ORDERS, userRef.current?.email), next);
           }
           return next;
         });
@@ -426,6 +435,43 @@ export const [AppProvider, useApp] = createContextHook(() => {
     saveOrders(updated);
   }, [orders, saveOrders]);
 
+  const bulkDeleteOrders = useCallback((olderThanDays: number, reason: string) => {
+    const now = new Date();
+    // the cutoff date is X days ago
+    const cutoffDate = new Date(now.getTime() - olderThanDays * 24 * 60 * 60 * 1000);
+
+    // Safety check: ensure we never delete anything within the last 7 days!
+    const minimumSafeDate = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+    const effectiveCutoff = new Date(Math.min(cutoffDate.getTime(), minimumSafeDate.getTime()));
+
+    const updated = orders.map(o => {
+      const orderDate = new Date(o.date);
+      // Only delete completed, voided, or corrected orders older than the cutoff
+      if (orderDate < effectiveCutoff && o.status !== 'deleted') {
+        const newAction: AdminActionLog = {
+          id: generateId(),
+          orderId: o.id,
+          invoiceNumber: o.invoiceNumber,
+          action: 'delete' as const,
+          adminUsername: 'Admin', // Bulk action
+          reason: `Bulk delete: ${reason}`,
+          timestamp: now.toISOString(),
+        };
+
+        return {
+          ...o,
+          status: 'deleted' as const,
+          isSynced: false,
+          adminLogs: o.adminLogs ? [...o.adminLogs, newAction] : [newAction]
+        };
+      }
+      return o;
+    });
+
+    setOrders(updated);
+    saveOrders(updated);
+  }, [orders, saveOrders]);
+
   const logAdminAction = useCallback((order: Order, action: 'void' | 'delete' | 'correction', adminUsername: string, reason?: string) => {
     const newAction: AdminActionLog = {
       id: generateId(),
@@ -436,11 +482,22 @@ export const [AppProvider, useApp] = createContextHook(() => {
       reason,
       timestamp: new Date().toISOString(),
     };
-    const updated = [...adminActions, newAction];
-    setAdminActions(updated);
-    // Ideally we persist this array through AsyncStorage or AWS directly.
-    // For this implementation, we will push it when sales sync.
-  }, [adminActions]);
+
+    // Attach the action permanently to the Order object itself
+    const updated = orders.map(o => {
+      if (o.id === order.id) {
+        return {
+          ...o,
+          adminLogs: o.adminLogs ? [...o.adminLogs, newAction] : [newAction],
+          isSynced: false,
+        };
+      }
+      return o;
+    });
+
+    setOrders(updated);
+    saveOrders(updated);
+  }, [orders, saveOrders]);
 
   return {
     categories,
@@ -469,6 +526,7 @@ export const [AppProvider, useApp] = createContextHook(() => {
     deleteMenuItem,
     updateBusinessInfo: updateBusinessInfoFn,
     deleteOrder,
+    bulkDeleteOrders,
     lastSyncTime,
     syncStatus,
     pendingSyncCount,
@@ -480,7 +538,6 @@ export const [AppProvider, useApp] = createContextHook(() => {
     updateSavedPrinter,
     setDefaultPrinter,
     updatePrinterConfig,
-    adminActions,
     logAdminAction,
   };
 });

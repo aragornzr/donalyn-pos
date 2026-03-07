@@ -47,6 +47,7 @@ export interface Order {
   correctionNote?: string;
   userEmail?: string;
   isSynced?: boolean;
+  adminLogs?: AdminActionLog[];
 }
 
 export interface BusinessInfo {
